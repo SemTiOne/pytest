@@ -1,0 +1,1 @@
+pytest now finalizes and rebuilds a cached fixture when one of its dependencies resolves to a different fixture override. Previously pytest kept the cached value built from the other override.

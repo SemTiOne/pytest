@@ -6329,6 +6329,115 @@ def test_overridden_fixture_depends_on_parametrized(pytester: Pytester) -> None:
     result.assert_outcomes(passed=1)
 
 
+@pytest.mark.parametrize(
+    "order",
+    [
+        (
+            "test_fixture_override.py::TestSpecific::test_b",
+            "test_fixture_override.py::test_c",
+        ),
+        (
+            "test_fixture_override.py::test_c",
+            "test_fixture_override.py::TestSpecific::test_b",
+        ),
+    ],
+)
+def test_fixture_override_invalidates_dependent_cache(
+    pytester: Pytester, order: tuple[str, str]
+) -> None:
+    """A class override rebuilds the dependent cached fixture."""
+    pytester.makepyfile(
+        test_fixture_override="""
+        import pytest
+
+        @pytest.fixture(scope="session")
+        def foo():
+            return "foo"
+
+        @pytest.fixture(scope="session")
+        def bar(foo):
+            return foo + "bar"
+
+        @pytest.fixture(scope="session")
+        def baz(bar):
+            return bar + "baz"
+
+        class TestSpecific:
+            @pytest.fixture(scope="session")
+            @classmethod
+            def foo(cls):
+                return "FOO"
+
+            @pytest.fixture(scope="session")
+            @classmethod
+            def baz(cls, bar):
+                return bar + "BAZ"
+
+            def test_b(self, foo, bar, baz):
+                assert foo == "FOO"
+                assert bar == "FOObar"
+                assert baz == "FOObarBAZ"
+
+        def test_c(foo, bar, baz):
+            assert foo == "foo"
+            assert bar == "foobar"
+            assert baz == "foobarbaz"
+        """
+    )
+    result = pytester.runpytest(*order)
+    result.assert_outcomes(passed=2)
+
+
+def test_fixture_override_stale_finalizer_is_ignored(pytester: Pytester) -> None:
+    """An old dependency finalizer does not finish a rebuilt fixture."""
+    pytester.makepyfile(
+        test_fixture_override_finalizer="""
+        import pytest
+
+        events = []
+
+        @pytest.fixture(scope="session")
+        def foo():
+            yield "base"
+
+        @pytest.fixture(scope="session")
+        def bar(foo):
+            events.append(("setup", foo))
+            yield foo + "bar"
+            events.append(("teardown", foo))
+
+        class TestSpecific:
+            @pytest.fixture(scope="session", params=["A", "B"])
+            @classmethod
+            def foo(cls, request):
+                yield request.param
+
+            def test_a(self, foo, bar):
+                assert bar == foo + "bar"
+
+            def test_b(self, foo):
+                pass
+
+        def test_base(foo, bar):
+            assert bar == "basebar"
+
+        def test_base_again(foo, bar):
+            assert events == [
+                ("setup", "A"),
+                ("teardown", "A"),
+                ("setup", "base"),
+            ]
+        """
+    )
+    result = pytester.runpytest(
+        "test_fixture_override_finalizer.py::TestSpecific::test_a[A]",
+        "test_fixture_override_finalizer.py::test_base",
+        "test_fixture_override_finalizer.py::TestSpecific::test_b[B]",
+        "test_fixture_override_finalizer.py::test_base_again",
+    )
+    result.assert_outcomes(passed=4)
+
+
 @pytest.mark.filterwarnings("default:cannot discover fixture *:pytest.PytestWarning")
 def test_custom_decorated_fixture_warning(pytester: Pytester) -> None:
     """Fixtures wrapped by custom decorators using functools.wraps warn."""

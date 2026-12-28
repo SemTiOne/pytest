@@ -1252,6 +1252,10 @@ class FixtureDef(Generic[FixtureValue]):
         # If the fixture was executed, the current value of the fixture.
         # Can change if the fixture is executed with different parameters.
         self.cached_result: _FixtureCachedResult[FixtureValue] | None = None
+        # FixtureDefs resolved for cached_result's arguments.
+        self._cached_dependencies: tuple[FixtureDef[object], ...] | None = None
+        # Identifies the current cached_result so stale finalizers do nothing.
+        self._cache_generation: object | None = None
         self._finalizers: Final[list[Callable[[], object]]] = []
 
         # Whether this fixture was defined with autouse=True.
@@ -1288,12 +1292,18 @@ class FixtureDef(Generic[FixtureValue]):
         # value and remove all finalizers because they may be bound methods
         # which will keep instances alive.
         self.cached_result = None
+        self._cached_dependencies = None
+        self._cache_generation = None
         self._finalizers.clear()
         if len(exceptions) == 1:
             raise exceptions[0]
         elif len(exceptions) > 1:
             msg = f'errors while tearing down fixture "{self.argname}" of {node}'
             raise BaseExceptionGroup(msg, exceptions[::-1])
+
+    def _finish_if_current(self, request: SubRequest, generation: object) -> None:
+        if self._cache_generation is generation:
+            self.finish(request)
 
     def execute(self, request: SubRequest) -> FixtureValue:
         """Return the value of this fixture, executing it if not cached."""
@@ -1304,6 +1314,7 @@ class FixtureDef(Generic[FixtureValue]):
         # (which will likely include this fixture) setting `self.cached_result = None`.
         # See #4871
         requested_fixtures_that_should_finalize_us = []
+        dependency_fixturedefs = []
         for argname in self.argnames:
             fixturedef = request._get_active_fixturedef(argname)
             # Saves requested fixtures in a list so we later can add our finalizer
@@ -1312,12 +1323,17 @@ class FixtureDef(Generic[FixtureValue]):
             # needed when this fixture is not parametrized but depends on a parametrized
             # fixture.
             requested_fixtures_that_should_finalize_us.append(fixturedef)
+            if argname != "request":
+                dependency_fixturedefs.append(fixturedef)
+        current_dependencies = tuple(dependency_fixturedefs)
 
         # Check for (and return) cached value/exception.
         if self.cached_result is not None:
             request_cache_key = self.cache_key(request)
             cache_key = self.cached_result[1]
             cache_hit = _cache_key_equal(request_cache_key, cache_key)
+            if cache_hit and self._cached_dependencies is not None:
+                cache_hit = self._cached_dependencies == current_dependencies
 
             if cache_hit:
                 if self.cached_result[2] is not None:
@@ -1333,7 +1349,11 @@ class FixtureDef(Generic[FixtureValue]):
         # Add finalizer to requested fixtures we saved previously.
         # We make sure to do this after checking for cached value to avoid
         # adding our finalizer multiple times. (#12135)
-        finalizer = functools.partial(self.finish, request=request)
+        generation = object()
+        self._cache_generation = generation
+        finalizer = functools.partial(
+            self._finish_if_current, request=request, generation=generation
+        )
         # Function-scoped fixtures are always torn down by SetupState at the end
         # of each test, before any higher-scoped fixture can be torn down or
         # invalidated, so registering with requested fixtures is not needed and
@@ -1354,6 +1374,7 @@ class FixtureDef(Generic[FixtureValue]):
         )
 
         ihook = request.node.ihook
+        self._cached_dependencies = current_dependencies
         try:
             # Setup the fixture, run the code in it, and cache the value
             # in self.cached_result.
