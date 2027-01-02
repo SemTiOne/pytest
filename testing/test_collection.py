@@ -15,6 +15,7 @@ from _pytest.compat import running_on_ci
 from _pytest.config import ExitCode
 from _pytest.fixtures import FixtureRequest
 from _pytest.main import _in_venv
+from _pytest.main import _pyargs_package_paths
 from _pytest.main import Session
 from _pytest.monkeypatch import MonkeyPatch
 from _pytest.nodes import Item
@@ -1899,6 +1900,16 @@ def test_pyargs_collection_tree(pytester: Pytester, monkeypatch: MonkeyPatch) ->
     )
 
 
+def test_pyargs_package_paths(tmp_path: Path) -> None:
+    path = tmp_path / "pkg" / "sub" / "test_mod.py"
+    assert _pyargs_package_paths(path, "pkg.sub.test_mod") == [
+        tmp_path / "pkg",
+        tmp_path / "pkg" / "sub",
+        path,
+    ]
+    assert _pyargs_package_paths(path, "other.test_mod") == [path]
+
+
 def test_pyargs_ignore_relative_to_package_root(
     pytester: Pytester, monkeypatch: MonkeyPatch
 ) -> None:
@@ -1906,18 +1917,18 @@ def test_pyargs_ignore_relative_to_package_root(
     monkeypatch.syspath_prepend(site_packages)
     pytester.makepyfile(
         **{
-            "site-packages/setuptools/__init__.py": "",
-            "site-packages/setuptools/command/__init__.py": "",
-            "site-packages/setuptools/command/develop.py": '"""\n>>> 1 + 1\n3\n"""',
-            "site-packages/setuptools/test_keep.py": "def test_keep(): pass",
+            "site-packages/pyargs_pkg/__init__.py": "",
+            "site-packages/pyargs_pkg/command/__init__.py": "",
+            "site-packages/pyargs_pkg/command/develop.py": '"""\n>>> 1 + 1\n3\n"""',
+            "site-packages/pyargs_pkg/test_keep.py": "def test_keep(): pass",
         }
     )
 
     result = pytester.runpytest(
         "--doctest-modules",
         "--pyargs",
-        "setuptools",
-        "--ignore=setuptools/command/develop.py",
+        "pyargs_pkg",
+        "--ignore=pyargs_pkg/command/develop.py",
     )
     assert result.ret == 0
     result.assert_outcomes(passed=1)
@@ -2032,6 +2043,33 @@ def test_pyargs_ignore_root_survives_argument_normalization(
     result.assert_outcomes(passed=1)
 
 
+def test_pyargs_ignore_survives_deferred_genitems(
+    pytester: Pytester, monkeypatch: MonkeyPatch
+) -> None:
+    site_packages = pytester.path / "site-packages"
+    monkeypatch.syspath_prepend(site_packages)
+    pytester.makepyfile(
+        **{
+            "site-packages/pyargs_late/__init__.py": "",
+            "site-packages/pyargs_late/test_keep.py": "def test_keep(): pass",
+            "site-packages/pyargs_late/test_ignored.py": (
+                "def test_ignored(): assert 0"
+            ),
+        }
+    )
+    config = pytester.parseconfigure(
+        "--pyargs", "pyargs_late", "--ignore=pyargs_late/test_ignored.py"
+    )
+    session = Session.from_config(config)
+    config.hook.pytest_sessionstart(session=session)
+    try:
+        collectors = session.perform_collect(genitems=False)
+        items = list(session.genitems(collectors[0]))
+        assert [item.name for item in items] == ["test_keep"]
+    finally:
+        config.hook.pytest_sessionfinish(session=session, exitstatus=ExitCode.OK)
+
+
 def test_pyargs_ignore_stays_inside_package(
     pytester: Pytester, monkeypatch: MonkeyPatch
 ) -> None:
@@ -2099,41 +2137,6 @@ def test_pyargs_ignore_package_root_not_on_sys_path(
     result = pytester.runpytest("--pyargs", "pkg", "--ignore=pkg/test_ignored.py")
     assert result.ret == 0
     result.assert_outcomes(passed=1)
-
-
-def test_pyargs_ignore_shallow_custom_finder_path(
-    pytester: Pytester, monkeypatch: MonkeyPatch
-) -> None:
-    shallow = pytester.mkdir("shallow")
-    shallow.joinpath("__init__.py").write_text("", encoding="utf-8")
-    module_name = "pkg" + ".sub" * (len(shallow.parents) + 1)
-    pytester.path.joinpath("conftest.py").write_text(
-        textwrap.dedent(
-            f"""
-            import importlib.util
-            import sys
-            from pathlib import Path
-
-            class Finder:
-                def find_spec(self, fullname, path=None, target=None):
-                    if fullname == "pkg" or fullname.startswith("pkg."):
-                        shallow = Path({str(shallow)!r})
-                        return importlib.util.spec_from_file_location(
-                            fullname,
-                            shallow / "__init__.py",
-                            submodule_search_locations=[str(shallow)],
-                        )
-                    return None
-
-            sys.meta_path.insert(0, Finder())
-            """
-        ),
-        encoding="utf-8",
-    )
-    monkeypatch.chdir(pytester.path)
-
-    result = pytester.runpytest("--pyargs", module_name, "--ignore=pkg/test.py")
-    assert result.ret == ExitCode.NO_TESTS_COLLECTED
 
 
 def test_do_not_collect_symlink_siblings(

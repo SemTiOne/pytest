@@ -445,29 +445,35 @@ def _in_venv(path: Path) -> bool:
 _pyargs_ignore_paths_key = StashKey[frozenset[Path]]()
 
 
+def _pyargs_package_paths(path: Path, module_name: str) -> list[Path]:
+    """Return ``path`` and its parents matching the ``--pyargs`` module name,
+    outermost first."""
+    paths = [path]
+    parents = zip(reversed(module_name.split(".")[:-1]), path.parents, strict=False)
+    for part, parent in parents:
+        if parent.stem != part:
+            break
+        paths.insert(0, parent)
+    return paths
+
+
 def _pyargs_ignore_paths(
     collection_args: Sequence[CollectionArgument],
     ignores: Sequence[str] | None,
 ) -> frozenset[Path]:
-    """Resolve relative --ignore paths from the import roots of --pyargs packages."""
-    if not ignores:
-        return frozenset()
+    """Resolve relative --ignore paths against each --pyargs package's parent
+    directory, keeping only paths inside that package."""
     ignore_paths: set[Path] = set()
     for arg in collection_args:
         if arg.module_name is None:
             continue
-        top, *rest = arg.module_name.split(".")
-        try:
-            root = arg.path.parents[len(rest)]
-        except IndexError:
-            continue
-        package_root = root / top
-        ignore_paths.update(
-            path
-            for ignore in ignores
-            if not ignore.startswith(("./", f".{os.sep}"))
-            and (path := absolutepath(root / ignore)).is_relative_to(package_root)
-        )
+        package = _pyargs_package_paths(arg.path, arg.module_name)[0]
+        for ignore in ignores or ():
+            if ignore.startswith(("./", f".{os.sep}")):
+                continue
+            path = absolutepath(package.parent / ignore)
+            if path.is_relative_to(package):
+                ignore_paths.add(path)
     return frozenset(ignore_paths)
 
 
@@ -921,7 +927,6 @@ class Session(nodes.Collector):
         finally:
             self._notfound = []
             self._initial_parts = []
-            self.config.stash[_pyargs_ignore_paths_key] = frozenset()
             self._collection_cache = {}
             hook.pytest_collection_finish(session=self)
 
@@ -1000,11 +1005,7 @@ class Session(nodes.Collector):
             else:
                 # For --pyargs arguments, only consider paths matching the module
                 # name. Paths beyond the package hierarchy are not included.
-                module_name_parts = module_name.split(".")
-                for i, path in enumerate(argpath.parents, 2):
-                    if i > len(module_name_parts) or path.stem != module_name_parts[-i]:
-                        break
-                    paths.insert(0, path)
+                paths = _pyargs_package_paths(argpath, module_name)
 
             # Start going over the parts from the root, collecting each level
             # and discarding all nodes which don't match the level's part.
