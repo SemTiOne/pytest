@@ -1,1 +1,1 @@
-pytest now also resolves relative :option:`--ignore` paths from each top-level package's parent directory with :option:`--pyargs`, limited to that package.
+With :option:`--pyargs`, relative :option:`--ignore` paths which do not exist in the invocation directory are now also resolved from each top-level package's parent directory, limited to that package.

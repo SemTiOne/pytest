@@ -459,17 +459,22 @@ def _pyargs_package_paths(path: Path, module_name: str) -> list[Path]:
 
 def _pyargs_ignore_paths(
     collection_args: Sequence[CollectionArgument],
-    ignores: Sequence[str] | None,
+    ignores: Sequence[str | os.PathLike[str]] | None,
 ) -> frozenset[Path]:
     """Resolve relative --ignore paths against each --pyargs package's parent
     directory, keeping only paths inside that package."""
+    if not ignores:
+        return frozenset()
     ignore_paths: set[Path] = set()
     for arg in collection_args:
         if arg.module_name is None:
             continue
         package = _pyargs_package_paths(arg.path, arg.module_name)[0]
-        for ignore in ignores or ():
+        for raw_ignore in ignores:
+            ignore = os.fspath(raw_ignore)
             if ignore.startswith(("./", f".{os.sep}")):
+                continue
+            if safe_exists(absolutepath(ignore)):
                 continue
             path = absolutepath(package.parent / ignore)
             if path.is_relative_to(package):

@@ -1934,6 +1934,36 @@ def test_pyargs_ignore_relative_to_package_root(
     result.assert_outcomes(passed=1)
 
 
+def test_pyargs_ignore_accepts_path_option(
+    pytester: Pytester, monkeypatch: MonkeyPatch
+) -> None:
+    site_packages = pytester.path / "site-packages"
+    monkeypatch.syspath_prepend(site_packages)
+    pytester.makepyfile(
+        **{
+            "site-packages/pkg/__init__.py": "",
+            "site-packages/pkg/test_keep.py": "def test_keep(): pass",
+            "site-packages/pkg/test_ignored.py": (
+                "def test_ignored(): raise AssertionError"
+            ),
+        }
+    )
+    pytester.makeconftest(
+        textwrap.dedent(
+            """
+            from pathlib import Path
+
+            def pytest_configure(config):
+                config.option.ignore = [Path("pkg/test_ignored.py")]
+            """
+        )
+    )
+
+    result = pytester.runpytest("--pyargs", "pkg")
+    assert result.ret == 0
+    result.assert_outcomes(passed=1)
+
+
 def test_pyargs_ignore_does_not_match_suffix(
     pytester: Pytester, monkeypatch: MonkeyPatch
 ) -> None:
@@ -2017,6 +2047,44 @@ def test_pyargs_ignore_dot_slash_relative_to_invocation_dir(
         "mypkg/localtests",
         "--ignore=./mypkg/localtests/legacy",
     )
+    assert result.ret == 0
+    result.assert_outcomes(passed=1)
+
+
+def test_pyargs_ignore_existing_local_path_keeps_its_meaning(
+    pytester: Pytester, monkeypatch: MonkeyPatch
+) -> None:
+    site_packages = pytester.path / "site-packages"
+    monkeypatch.syspath_prepend(site_packages)
+    pytester.makepyfile(
+        **{
+            "site-packages/shadowed/__init__.py": "",
+            "site-packages/shadowed/sub/__init__.py": "",
+            "site-packages/shadowed/sub/test_installed.py": (
+                "def test_installed(): pass"
+            ),
+            "shadowed/sub/test_source.py": "def test_source(): raise AssertionError",
+        }
+    )
+
+    result = pytester.runpytest("--pyargs", "shadowed", "--ignore=shadowed/sub")
+    assert result.ret == 0
+    result.assert_outcomes(passed=1)
+
+
+def test_pyargs_ignore_dot_slash_does_not_match_package(
+    pytester: Pytester, monkeypatch: MonkeyPatch
+) -> None:
+    site_packages = pytester.path / "site-packages"
+    monkeypatch.syspath_prepend(site_packages)
+    pytester.makepyfile(
+        **{
+            "site-packages/pkg/__init__.py": "",
+            "site-packages/pkg/tests/test_pkg.py": "def test_pkg(): pass",
+        }
+    )
+
+    result = pytester.runpytest("--pyargs", "pkg", "--ignore=./pkg/tests")
     assert result.ret == 0
     result.assert_outcomes(passed=1)
 
